@@ -49,13 +49,17 @@ scan() {
                   dev wifi list --rescan yes 2>/dev/null)
 }
 
+# Parsed via multiline output so profile names containing ':' survive.
 load_profiles() {
     PROF=()
-    local name
-    while IFS= read -r name; do
-        [ -n "$name" ] && PROF["$name"]=1
-    done < <(nmcli -t -f NAME,TYPE connection show 2>/dev/null \
-             | awk -F: '$2 ~ /wireless/ {print $1}')
+    local t='' n=''
+    while IFS= read -r line; do
+        case "$line" in
+            TYPE:*) t=$(trim "${line#TYPE:}") ;;
+            NAME:*) n=$(trim "${line#NAME:}")
+                    [ "$t" = 'wifi' ] && [ -n "$n" ] && PROF["$n"]=1 ;;
+        esac
+    done < <(nmcli -m multiline -f TYPE,NAME connection show 2>/dev/null)
 }
 
 # One row per SSID+band, strongest BSSID wins.
@@ -101,6 +105,7 @@ print_menu() {
 # --worker <ssid> <bssid> <psk|-> <profile|-> [fb-profile] [fb-bssid]
 # The last two name the link we are on *now*, so a failed switch rolls back.
 worker() {
+    [ $# -ge 4 ] || { log "ERROR: worker needs <ssid> <bssid> <psk|-> <profile|->"; return 1; }
     local ssid=$1 bssid=$2 psk=$3 profile=$4
     local fbprof=${5:--} fbbssid=${6:--} rc=1
     local -a args
@@ -111,17 +116,17 @@ worker() {
     if [ "$profile" != '-' ]; then
         args=(connection up "$profile")
         [ -n "$bssid" ] && args+=(ap "$bssid")
-        nmcli --wait "$WAIT" "${args[@]}" >>"$LOG" 2>&1
-        rc=$?
     elif [ "$psk" != '-' ]; then
-        nmcli --wait "$WAIT" dev wifi connect "$ssid" bssid "$bssid" \
-              password "$psk" ifname "$IFACE" >>"$LOG" 2>&1
-        rc=$?
+        args=(dev wifi connect "$ssid")
+        [ -n "$bssid" ] && args+=(bssid "$bssid")
+        args+=(password "$psk" ifname "$IFACE")
     else
-        nmcli --wait "$WAIT" dev wifi connect "$ssid" bssid "$bssid" \
-              ifname "$IFACE" >>"$LOG" 2>&1
-        rc=$?
+        args=(dev wifi connect "$ssid")
+        [ -n "$bssid" ] && args+=(bssid "$bssid")
+        args+=(ifname "$IFACE")
     fi
+    nmcli --wait "$WAIT" "${args[@]}" >>"$LOG" 2>&1
+    rc=$?
     log "nmcli rc=$rc; settling"
 
     # Verify we really landed on the target - a 0 exit code is not proof.
@@ -132,8 +137,13 @@ worker() {
         [ -n "$now_bssid" ] && break
     done
 
-    if [ "$now_bssid" = "$bssid" ] || [ "$now_ssid" = "$ssid" ]; then
+    if [ "$now_bssid" = "$bssid" ]; then
         log "SUCCESS: joined '$now_ssid' ($now_bssid) ip=$(ip4)"
+        log "=== worker done ==="
+        return 0
+    fi
+    if [ "$now_ssid" = "$ssid" ]; then
+        log "SUCCESS: joined '$now_ssid' on $now_bssid (requested $bssid), ip=$(ip4)"
         log "=== worker done ==="
         return 0
     fi
@@ -155,7 +165,8 @@ worker() {
     return 1
 }
 
-# =========================================================== env + interface
+# ============================================================ worker re-entry
+# Keep this first: it must run before option parsing, and it needs $IFACE.
 if [ "${1:-}" = "--worker" ]; then
     load_env >/dev/null 2>&1 || true
     IFACE=$(detect_iface)
@@ -163,26 +174,30 @@ if [ "${1:-}" = "--worker" ]; then
     shift; worker "$@"; exit $?
 fi
 
-load_env || printf 'warning: no .env.local found - known passphrases unavailable (run %s --init)\n' "$SELF" >&2
-build_psk_map
-IFACE=$(detect_iface)
-[ -n "$IFACE" ] || die "no Wi-Fi interface found (set WIFI_IFACE in .env.local)"
-
 # ================================================================ arguments
+# Handled before the env file is read, so --help/--init work on a fresh
+# clone (and on machines without Wi-Fi) without spurious warnings.
 MODE='menu'; CONNECT_SSID=''
 while [ $# -gt 0 ]; do
     case "$1" in
-        -h|--help)    usage; exit 0 ;;
-        --init)       env_init; exit $? ;;
-        -l|--list)    MODE='list' ;;
+        -h|--help)   usage; exit 0 ;;
+        --init)      env_init; exit $? ;;
+        -l|--list)   MODE='list' ;;
         -c|--connect) MODE='connect'
                       if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then
                           CONNECT_SSID=$2; shift
                       fi ;;
-        *)            printf 'error: unknown argument %s (try --help)\n' "$1" >&2; exit 2 ;;
+        --connect=*) MODE='connect'; CONNECT_SSID=${1#*=} ;;
+        *)           printf 'error: unknown argument %s (try --help)\n' "$1" >&2; exit 2 ;;
     esac
     shift
 done
+
+# =========================================================== env + interface
+load_env || printf 'warning: no .env.local found - known passphrases unavailable (run %s --init)\n' "$SELF" >&2
+build_psk_map
+IFACE=$(detect_iface)
+[ -n "$IFACE" ] || die "no Wi-Fi interface found (set WIFI_IFACE in .env.local)"
 
 # ===================================================================== main
 fix_log_owner "$LOG"
@@ -235,7 +250,9 @@ else
         case "$choice" in
             ''|*[!0-9]*) echo "  not a number"; continue ;;
         esac
-        [ "$choice" -ge 1 ] && [ "$choice" -le "${#D_SSID[@]}" ] || { echo "  out of range"; continue; }
+        if [ "$choice" -lt 1 ] || [ "$choice" -gt "${#D_SSID[@]}" ]; then
+            echo "  out of range"; continue
+        fi
         break
     done
     SEL=$((choice-1))
@@ -258,6 +275,12 @@ PROFILE='-'; [ -n "${PROF[$SSID]:-}" ] && PROFILE=$SSID
 [ "$FB_PROF" = "$SSID" ] && FB_PROF='-'
 [ "$FB_PROF" = "$PROFILE" ] && FB_PROF='-'
 [ "$FB_BSSID" = "$BSSID" ] && FB_BSSID='-'
+
+# 802.1X/EAP needs per-user credentials; a bare passphrase cannot do it.
+case "$SEC" in
+    *802.1[Xx]*)
+        [ "$PROFILE" != '-' ] || die "'$SSID' is an 802.1X network and has no saved profile - connect once with nmtui/nmcli to store the credentials" ;;
+esac
 
 # Passphrase: a saved profile needs none; otherwise .env.local, then a prompt.
 PSK='-'
@@ -289,9 +312,11 @@ if [ "$SSID" = "$CUR" ]; then
     else
         "$SELF" --worker "$SSID" "$BSSID" "$PSK" "$PROFILE" "$FB_PROF" "$FB_BSSID"
     fi
+    rc=$?
     echo "log: $LOG"
     tail -n 3 "$LOG" 2>/dev/null
-    exit 0
+    [ "$rc" -eq 0 ] || printf 'error: could not associate with %s (see %s)\n' "$SSID" "$LOG" >&2
+    exit "$rc"
 fi
 
 cat <<EOF

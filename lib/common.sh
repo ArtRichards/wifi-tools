@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# lib/common.sh - shared helpers for wifi.sh and connect-slice.sh.
+# shellcheck disable=SC2034  # ENV_USED / KNOWN_PSK / SUDO are read by the sourcing script
+# lib/common.sh - shared helpers for wifi.sh.
 # This file is *sourced*, never executed.
 #
 # Secrets live in .env.local (gitignored), see .env.example.
@@ -7,12 +8,17 @@
 COMMON_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT_DIR=$(dirname "$COMMON_DIR")
 
+# Set by the sourcing script (wifi.sh) before any of these helpers run.
+IFACE=${IFACE:-}
+
 : "${WAIT:=60}"
+# nmcli only accepts --wait 0..60; anything else silently misbehaves.
+case "$WAIT" in ''|*[!0-9]*) WAIT=60 ;; esac
+{ [ "$WAIT" -ge 1 ] && [ "$WAIT" -le 60 ]; } 2>/dev/null || WAIT=60
 LOG_DIR="$ROOT_DIR/logs"
 
 # ------------------------------------------------------------------ utilities
 log() { mkdir -p "$LOG_DIR"; printf '[%s] %s\n' "$(date '+%F %T')" "$*" >>"${LOG:-$LOG_DIR/default.log}" 2>/dev/null; }
-mytty() { if [ -t 0 ]; then tty; else echo none; fi; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 trim() {
@@ -41,7 +47,9 @@ load_env() {
         set +u
         # shellcheck disable=SC1090
         . "$f"
+        local rc=$?
         set -u
+        [ "$rc" -eq 0 ] || die "failed to parse $f"
         ENV_USED=$f
         return 0
     done
@@ -83,8 +91,17 @@ detect_iface() {
 # All of these need $IFACE to be set by the calling script.
 cur_ssid()    { iw dev "$IFACE" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -1; }
 cur_bssid()   { iw dev "$IFACE" link 2>/dev/null | awk '/^Connected to/{print $3; exit}'; }
-cur_profile() { nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null \
-                | awk -F: -v d="$IFACE" '$2==d{print $1; exit}'; }
+# multiline output keeps profile names containing ':' intact
+cur_profile() {
+    local d='' n=''
+    while IFS= read -r line; do
+        case "$line" in
+            DEVICE:*) d=$(trim "${line#DEVICE:}") ;;
+            NAME:*)   n=$(trim "${line#NAME:}")
+                      [ "$d" = "$IFACE" ] && { printf '%s' "$n"; return 0; } ;;
+        esac
+    done < <(nmcli -m multiline -f DEVICE,NAME connection show --active 2>/dev/null)
+}
 ip4()         { ip -4 -o addr show "$IFACE" 2>/dev/null | awk '{print $4}'; }
 
 # ---------------------------------------------------------------- privileges
@@ -107,6 +124,6 @@ need_root_if_connecting() {
 fix_log_owner() {
     [ "$EUID" -eq 0 ] || return 0
     mkdir -p "$LOG_DIR"; touch "$1" 2>/dev/null
-    chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$1" 2>/dev/null
+    chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$1" "$LOG_DIR" 2>/dev/null
     chmod 664 "$1" 2>/dev/null
 }

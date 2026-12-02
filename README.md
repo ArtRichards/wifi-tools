@@ -30,8 +30,11 @@ $EDITOR .env.local        # add your APs
 ./wifi.sh                         # interactive menu
 ./wifi.sh --connect               # connect to PREFERRED_SSID from .env.local
 ./wifi.sh --connect "Some AP"     # connect to a specific SSID
+./wifi.sh --connect="Some AP"     # same thing, one argument
 sudo ./wifi.sh ...                # same, without the password prompt
 ```
+
+Short forms exist for the flags: `-l`, `-c`, `-h`.
 
 ```
   #       SSID                           BAND  CH   SIGNAL  SECURITY     SAVED
@@ -60,7 +63,9 @@ early with `Already connected to ...` if you are on it already.
   warning, then the switch runs detached in its own session with no
   controlling TTY. Progress goes to `logs/wifi.log`.
 * **Verification** — success is judged by reading the live link
-  (`iw dev <iface> link`), not by `nmcli`'s exit code.
+  (`iw dev <iface> link`), not by `nmcli`'s exit code. A matching BSSID counts
+  as success; landing on a different AP of the same SSID also counts, and is
+  logged as such.
 * **Rollback** — on failure it reactivates the previous NetworkManager
   profile pinned to the exact BSSID you left, so you land back where you were.
 * **Credentials** — a saved NetworkManager profile needs no passphrase; for
@@ -76,6 +81,19 @@ early with `Already connected to ...` if you are on it already.
 | `PREFERRED_SSID` / `PREFERRED_PSK` | Default target for `--connect` |
 
 Lookup order is `$ENV_FILE`, then `.env.local`, then `.env`.
+
+## Limitations
+
+* **802.1X/EAP networks** (eduroam, most corporate Wi-Fi) cannot be joined
+  from a bare passphrase. If such an SSID has no saved profile the script
+  stops with an explanation instead of failing obscurely — join it once with
+  `nmtui` or `nmcli` so the credentials get stored.
+* **Hidden networks** only work through the interactive menu (they have no
+  SSID to match against in `--connect`).
+* **WEP** is passed to `nmcli` as a plain passphrase; some WEP setups need
+  `wep-key-type`. Saved profiles avoid the issue.
+* `--connect` on a network you are already on exits early rather than
+  re-associating; use the interactive menu to force a band re-select.
 
 ## Security notes
 
