@@ -3,6 +3,7 @@
 #
 #   wifi.sh                     interactive menu
 #   wifi.sh --connect [SSID]    non-interactive; default = PREFERRED_SSID
+#   wifi.sh --status            print the current link and exit (read-only)
 #   wifi.sh --list              print the scan table and exit (read-only)
 #   wifi.sh --init              create .env.local from .env.example (0600)
 #
@@ -165,6 +166,82 @@ worker() {
     return 1
 }
 
+# ==================================================================== status
+# dBm -> 0..100, the usual meter approximation.
+signal_pct() {
+    local d=${1%% *} p
+    [ -n "$d" ] || return 0
+    p=$(( 2 * (d + 100) ))
+    [ "$p" -lt 0 ]   && p=0
+    [ "$p" -gt 100 ] && p=100
+    printf '%s' "$p"
+}
+
+# Non-Wi-Fi active connections, e.g. VPN tunnels: "name (ip), name (ip)".
+other_links() {
+    local t='' d='' n='' a='' out=''
+    while IFS= read -r line; do
+        case "$line" in
+            TYPE:*)   t=$(trim "${line#TYPE:}") ;;
+            DEVICE:*) d=$(trim "${line#DEVICE:}") ;;
+            NAME:*)   n=$(trim "${line#NAME:}")
+                      case "$t" in
+                          wifi|loopback|'') ;;
+                          *) a=$(ip -4 -o addr show dev "$d" 2>/dev/null | awk '{print $4}' | head -1)
+                             out+="${out:+, }$n${a:+ ($a)}" ;;
+                      esac ;;
+        esac
+    done < <(nmcli -m multiline -f TYPE,DEVICE,NAME connection show --active 2>/dev/null)
+    printf '%s' "$out"
+}
+
+print_status() {
+    local state ssid bssid prof info link freq sig txr rxr chan width gw dns others
+    state=$(nmcli -g GENERAL.STATE device show "$IFACE" 2>/dev/null)
+    ssid=$(cur_ssid); bssid=$(cur_bssid); prof=$(cur_profile)
+    info=$(iw dev "$IFACE" info 2>/dev/null)
+    link=$(iw dev "$IFACE" link 2>/dev/null)
+    chan=$(printf '%s\n'  "$info" | sed -n 's/.*channel \([0-9]*\).*/\1/p' | head -1)
+    width=$(printf '%s\n' "$info" | sed -n 's/.*width: *\([0-9]*\) MHz.*/\1/p' | head -1)
+    freq=$(printf '%s\n'  "$link" | sed -n 's/^[[:space:]]*freq: *//p' | head -1)
+    sig=$(printf '%s\n'   "$link" | sed -n 's/^[[:space:]]*signal: *\(-*[0-9]*\) dBm.*/\1/p' | head -1)
+    txr=$(printf '%s\n'   "$link" | awk '/^[[:space:]]*tx bitrate:/{print $3, $4; exit}')
+    rxr=$(printf '%s\n'   "$link" | awk '/^[[:space:]]*rx bitrate:/{print $3, $4; exit}')
+    gw=$(ip route show default 2>/dev/null \
+         | awk -v d="$IFACE" '$0 ~ ("dev " d "( |$)"){for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    dns=$(nmcli -g IP4.DNS device show "$IFACE" 2>/dev/null | paste -sd' ' -)
+    dns=$(trim "$dns")
+    others=$(other_links)
+
+    printf 'Interface  : %s\n' "$IFACE"
+    printf 'State      : %s\n' "${state:-unknown}"
+
+    if [ -z "$bssid" ]; then
+        printf 'Link       : not connected\n'
+        [ -n "$others" ] && printf 'Also active: %s\n' "$others"
+        return 1
+    fi
+
+    printf 'SSID       : %s\n' "$ssid"
+    printf 'BSSID      : %s\n' "$bssid"
+    printf 'Profile    : %s\n' "${prof:-<none>}"
+    if [ -n "$freq" ]; then
+        printf 'Link       : %s GHz ch%s (%s MHz%s)\n' \
+            "$(band_of "${freq%%.*}")" "${chan:-?}" "${freq%%.*}" \
+            "${width:+, ${width} MHz wide}"
+    fi
+    if [ -n "$sig" ]; then
+        printf 'Signal     : %s dBm (%s%%)\n' "$sig" "$(signal_pct "$sig")"
+    fi
+    [ -n "$txr" ] && printf 'TX rate    : %s\n' "$txr"
+    [ -n "$rxr" ] && printf 'RX rate    : %s\n' "$rxr"
+    printf 'IPv4       : %s\n' "$(ip4)"
+    printf 'Gateway    : %s\n' "${gw:-<none>}"
+    printf 'DNS        : %s\n' "${dns:-<none>}"
+    [ -n "$others" ] && printf 'Also active: %s\n' "$others"
+    return 0
+}
+
 # ============================================================ worker re-entry
 # Keep this first: it must run before option parsing, and it needs $IFACE.
 if [ "${1:-}" = "--worker" ]; then
@@ -183,6 +260,7 @@ while [ $# -gt 0 ]; do
         -h|--help)   usage; exit 0 ;;
         --init)      env_init; exit $? ;;
         -l|--list)   MODE='list' ;;
+        -s|--status) MODE='status' ;;
         -c|--connect) MODE='connect'
                       if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then
                           CONNECT_SSID=$2; shift
@@ -194,6 +272,15 @@ while [ $# -gt 0 ]; do
 done
 
 # =========================================================== env + interface
+# --status needs the interface only; skip the env warning and the scan.
+if [ "$MODE" = 'status' ]; then
+    load_env >/dev/null 2>&1 || true
+    IFACE=$(detect_iface)
+    [ -n "$IFACE" ] || die "no Wi-Fi interface found (set WIFI_IFACE in .env.local)"
+    print_status
+    exit $?
+fi
+
 load_env || printf 'warning: no .env.local found - known passphrases unavailable (run %s --init)\n' "$SELF" >&2
 build_psk_map
 IFACE=$(detect_iface)

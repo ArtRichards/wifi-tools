@@ -27,6 +27,7 @@ $EDITOR .env.local        # add your APs
 
 ```bash
 ./wifi.sh --list                  # read-only scan + table, works unprivileged
+./wifi.sh --status                # current link + tunnels, read-only
 ./wifi.sh                         # interactive menu
 ./wifi.sh --connect               # connect to PREFERRED_SSID from .env.local
 ./wifi.sh --connect "Some AP"     # connect to a specific SSID
@@ -34,7 +35,29 @@ $EDITOR .env.local        # add your APs
 sudo ./wifi.sh ...                # same, without the password prompt
 ```
 
-Short forms exist for the flags: `-l`, `-c`, `-h`.
+Short forms exist for the flags: `-l`, `-s`, `-c`, `-h`.
+
+`--status` never scans and never needs root, so it is cheap enough to put in a
+prompt or a health check; it exits `1` when the interface is not associated.
+
+```
+Interface  : wlp0s20f3
+State      : 100 (connected)
+SSID       : Home Network 5G
+BSSID      : 62:eb:b6:55:b6:47
+Profile    : Home Network 5G
+Link       : 5 GHz ch36 (5180 MHz, 80 MHz wide)
+Signal     : -53 dBm (94%)
+TX rate    : 960.7 MBit/s
+RX rate    : 907.4 MBit/s
+IPv4       : 192.168.0.75/24
+Gateway    : 192.168.0.1
+DNS        : 192.168.0.1
+Also active: tailscale0 (100.105.22.19/32), nordlynx (100.81.199.60/10)
+```
+
+The signal percentage is derived from dBm (`2 * (dBm + 100)`, clamped 0--100)
+rather than nmcli's cached scan value, so it tracks the live link.
 
 ```
   #       SSID                           BAND  CH   SIGNAL  SECURITY     SAVED
@@ -56,8 +79,8 @@ early with `Already connected to ...` if you are on it already.
 
 ## Behaviour
 
-* **Privileges** — listing needs none; connecting needs root. Run under
-  `sudo`, or run plain and enter the sudo password once (it is piped to
+* **Privileges** — listing and status need none; connecting needs root. Run
+  under `sudo`, or run plain and enter the sudo password once (it is piped to
   `sudo -S`, never written to disk).
 * **SSH safety** — if the target SSID differs from the current one you get a
   warning, then the switch runs detached in its own session with no
@@ -108,7 +131,7 @@ Lookup order is `$ENV_FILE`, then `.env.local`, then `.env`.
 ## Layout
 
 ```
-wifi.sh              scan / list / connect
+wifi.sh              scan / list / status / connect
 lib/common.sh        env loading, link inspection, sudo/log helpers
 .env.example         template (committed)
 .env.local           your secrets (gitignored)
