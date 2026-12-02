@@ -1,0 +1,13 @@
+# Local secrets - never commit.
+.env
+.env.local
+.env.*.local
+
+# Runtime logs
+*.log
+logs/
+
+# Editor / OS noise
+.DS_Store
+*.swp
+*~
