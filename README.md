@@ -17,8 +17,8 @@ Network names and passphrases are **not** in the repo. They live in
 ## Install
 
 ```bash
-git clone <this-repo> ~/opt/wifi-tools && cd ~/opt/wifi-tools
-chmod +x wifi.sh
+git clone https://github.com/ArtRichards/wifi-tools ~/opt/wifi-tools
+cd ~/opt/wifi-tools && chmod +x wifi.sh
 ./wifi.sh --init          # creates .env.local (mode 600) from .env.example
 $EDITOR .env.local        # add your APs
 ```
